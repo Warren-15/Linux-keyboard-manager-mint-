@@ -6,38 +6,42 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_common.sh"
 # ============================================================
 # إنشاء تخطيط بلد جديد - يضاف بعد التخطيط العام (generic layout) الخاص باللغة
 # ============================================================
-create_country_layout() {
+ccreate_country_layout() {
     local layout_id="$1"          # tn
     local short_desc="$2"         # tun
     local full_name="$3"          # Tunisian
     local iso639="$4"             # ara, fra, eng
     local iso3166="$5"            # TN
     local lang="$6"               # ar, fr, en
-    
+
     if is_layout_installed "$layout_id"; then
         debug "Layout $layout_id already exists"
         return 0
     fi
-    
+
     echo -e "${CYAN}  Creating country layout: $layout_id ($full_name)${NC}"
-    
-    # 1. إنشاء ملف الرموز (فارغ، بدون basic لتجنب التعارض مع المتغيرات)
+
+    # 1. ملف الرموز الأساسي
     local symbols_file="$XKB_SYMBOLS_DIR/$layout_id"
     if [[ ! -f "$symbols_file" ]]; then
         sudo tee "$symbols_file" > /dev/null <<EOF
-// $full_name ($layout_id) - Custom layout
-// Variants will be added by the installer
+// Layout: $full_name ($layout_id)
+default partial alphanumeric_keys
+xkb_symbols "basic" {
+    include "pc(pc105)"
+    name[Group1] = "$full_name";
+};
 EOF
         sudo chmod 644 "$symbols_file"
         echo -e "${GREEN}    ✓ Created symbols file${NC}"
     else
         echo -e "${GREEN}    ✓ Symbols file already exists${NC}"
     fi
-    
-    # 2. تحضير كتلة XML مع countryList و languageList
+
+    # 2. كتلة XML
     local country_list="        <countryList>\n          <iso3166Id>$iso3166</iso3166Id>\n        </countryList>"
     local language_list="        <languageList>\n          <iso639Id>$iso639</iso639Id>\n        </languageList>"
-    
+
     local layout_block="    <layout>
       <configItem>
         <name>$layout_id</name>
@@ -48,8 +52,7 @@ $language_list
       </configItem>
       <variantList/>
     </layout>"
-    
-    # تحديد التخطيط العام (generic layout) بناءً على اللغة
+
     local generic_layout=""
     case "$lang" in
         "ar") generic_layout="ara" ;;
@@ -57,31 +60,24 @@ $language_list
         "en") generic_layout="us"  ;;
         *)    generic_layout="us"  ;;
     esac
-    
+
     for XML in "$XKB_RULES_DIR"/evdev.xml "$XKB_RULES_DIR"/base.xml; do
         if [[ -f "$XML" ]] && ! grep -q "<name>$layout_id</name>" "$XML"; then
             echo -e "${YELLOW}  Checking insertion point in $(realpath "$XML")...${NC}"
-            
-            # البحث عن رقم السطر الذي يحتوي على </layout> للتخطيط العام
-            local target_line=$(sudo awk -v gen="$generic_layout" '
+
+            local target_line
+            target_line=$(sudo awk -v gen="$generic_layout" '
             BEGIN { in_gen=0; found=0; line=0 }
             /<layout>/ { in_layout=1 }
-            /<name>'"$generic_layout"'<\/name>/ && in_layout {
-                in_gen=1
-            }
-            /<\/layout>/ && in_layout && in_gen && !found {
-                line = NR
-                found=1
-            }
+            /<name>'"$generic_layout"'<\/name>/ && in_layout { in_gen=1 }
+            /<\/layout>/ && in_layout && in_gen && !found { line = NR; found=1 }
             /<\/layout>/ { in_layout=0; in_gen=0 }
             END { print line }
             ' "$XML")
-            
+
             if [[ -n "$target_line" && "$target_line" != "0" ]]; then
                 echo -e "${GREEN}    Will insert after generic layout '$generic_layout' at line $target_line${NC}"
-                sudo awk -v line="$target_line" 'NR==line || NR==line+1 { print "    " $0 }' "$XML"
             else
-                # Fallback: البحث عن أول تخطيط بلد بنفس اللغة
                 target_line=$(sudo awk -v lang="$iso639" '
                 BEGIN { first_country_line=0; in_layout=0; has_country=0; current_lang="" }
                 {
@@ -100,9 +96,8 @@ $language_list
                 END { print first_country_line }
                 ' "$XML")
                 if [[ -n "$target_line" && "$target_line" != "0" ]]; then
-                    local insert_before=$((target_line - 1))
+                    target_line=$((target_line - 1))
                     echo -e "${YELLOW}    Generic layout '$generic_layout' not found. Will insert before first country layout of language $iso639${NC}"
-                    target_line=$insert_before
                 else
                     target_line=$(sudo awk '
                     BEGIN { last=0; in_layout=0; has_country=0 }
@@ -117,22 +112,19 @@ $language_list
                     echo -e "${YELLOW}    No layout with language $iso639 found. Will insert after last country layout${NC}"
                 fi
             fi
-            
-            # الحقن بعد السطر المحدد
+
             sudo awk -v line="$target_line" -v block="$(echo -e "$layout_block")" '
             {
                 print $0
-                if (NR == line) {
-                    print block
-                }
+                if (NR == line) { print block }
             }
             ' "$XML" > /tmp/xml_tmp && sudo mv /tmp/xml_tmp "$XML"
-            
+
             echo -e "${GREEN}    ✓ Added layout to $(basename "$XML")${NC}"
         fi
     done
-    
-    # 3. إضافة إلى .lst
+
+    # 3. تحديث .lst
     for LST in "$XKB_RULES_DIR"/evdev.lst "$XKB_RULES_DIR"/base.lst; do
         if [[ -f "$LST" ]]; then
             if ! grep -q "^  $layout_id[[:space:]]" "$LST"; then
@@ -141,10 +133,11 @@ $language_list
             fi
         fi
     done
-    
+
     echo -e "${GREEN}  ✓ Layout $layout_id created${NC}"
     return 0
 }
+
 # ============================================================
 # إضافة متغير إلى تخطيط بلد
 # ============================================================
@@ -154,11 +147,11 @@ add_variant_to_layout() {
     local display_name="$3"
     local short_name="$4"
     local iso639_2="$5"
-    local include_val="$6"      # سيتم تجاهله الآن
+    local include_val="$6"
     local xkb_content="$7"
-    
+
     echo -e "${YELLOW}  Adding variant '$variant_name' to layout '$parent_layout'...${NC}"
-    
+
     # 1. تحديث ملف الرموز
     local symbols_file="$XKB_SYMBOLS_DIR/$parent_layout"
     if [[ ! -f "$symbols_file" ]]; then
@@ -166,26 +159,38 @@ add_variant_to_layout() {
         sudo chmod 644 "$symbols_file"
         echo "// Basic layout for $parent_layout" | sudo tee "$symbols_file" > /dev/null
     fi
-    
-    # إزالة أي كتلة سابقة بالكامل (من START إلى END)
+
+    # إزالة أي كتلة سابقة بالكامل
     sudo sed -i "/\/\/ CUSTOM_VARIANT_START $variant_name$/,/\/\/ CUSTOM_VARIANT_END $variant_name$/d" "$symbols_file"
-    
-    # كتابة الكتلة الجديدة بالكامل
+
+    # اختيار include المناسب حسب اللغة
+    local lang_include=""
+    if [[ "$iso639_2" == "ara" ]]; then
+        lang_include="ara"
+    elif [[ "$iso639_2" == "fra" ]]; then
+        lang_include="fr"
+    else
+        lang_include="us"
+    fi
+
+    # كتابة الكتلة الجديدة كاملة مع الفاصلة المنقوطة و include
     {
         echo ""
         echo "// CUSTOM_VARIANT_START $variant_name"
         echo "partial alphanumeric_keys"
         echo "xkb_symbols \"$variant_name\" {"
+        echo "    include \"pc(pc105)\""
+        echo "    include \"$lang_include\""
         echo "    name[Group1] = \"$display_name\";"
         printf '%s\n' "$xkb_content"
         echo "    include \"level3(ralt_switch)\""
         echo "};"
         echo "// CUSTOM_VARIANT_END $variant_name"
     } | sudo tee -a "$symbols_file" > /dev/null
-    
+
     echo -e "${GREEN}    ✓ Injected variant into symbols file (overwrote existing block)${NC}"
-    
-    # 2. تحديث XML (بدون تغيير)
+
+    # 2. تحديث XML
     local variant_entry="        <variant>
           <configItem>
             <name>$variant_name</name>
@@ -194,10 +199,10 @@ add_variant_to_layout() {
             <languageList><iso639Id>$iso639_2</iso639Id></languageList>
           </configItem>
         </variant>"
-    
+
     for XML in "$XKB_RULES_DIR"/evdev.xml "$XKB_RULES_DIR"/base.xml; do
         if [[ -f "$XML" ]]; then
-            # إزالة إدخال سابق للمتغير في XML
+            # إزالة إدخال سابق
             sudo awk -v target="$variant_name" '
               /<variant>/ { buf = $0 "\n"; in_v = 1; found = 0; next }
               in_v {
@@ -208,10 +213,10 @@ add_variant_to_layout() {
               }
               { print }
             ' "$XML" > /tmp/xml_tmp && sudo mv /tmp/xml_tmp "$XML"
-            
+
             # تأكد من وجود variantList
             sudo sed -i 's|<variantList/>|<variantList>\n        </variantList>|g' "$XML"
-            
+
             # إضافة المتغير الجديد قبل </variantList>
             sudo awk -v parent="$parent_layout" -v entry="$variant_entry" '
             BEGIN { in_layout=0; in_target=0; inserted=0 }
@@ -229,18 +234,16 @@ add_variant_to_layout() {
             ' "$XML" > /tmp/xml_tmp && sudo mv /tmp/xml_tmp "$XML"
         fi
     done
-    
+
     # 3. تحديث .lst
     for LST in "$XKB_RULES_DIR"/evdev.lst "$XKB_RULES_DIR"/base.lst; do
         if [[ -f "$LST" ]]; then
-            # إزالة أي إدخال سابق
             sudo sed -i "/^[[:space:]]*$parent_layout:$variant_name[[:space:]]\+/d" "$LST"
-            # إضافة الإدخال الجديد
             sudo sed -i "/^! variant$/a\  $parent_layout:$variant_name\t$display_name" "$LST"
             echo -e "${GREEN}    ✓ Updated $(basename "$LST")${NC}"
         fi
     done
-    
+
     echo -e "${GREEN}  ✓ Variant '$variant_name' added to layout '$parent_layout'${NC}"
     return 0
 }
@@ -260,12 +263,12 @@ install_layout() {
     local include_val="${10}"
     local gsettings_id="${11}"
     local layout_exists="${12}"
-    
+
     echo -e "\n${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${YELLOW}Installing: $display_name${NC}"
     echo -e "${CYAN}  Layout Hierarchy: $lang -> $parent_layout -> $variant_name${NC}"
     echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    
+
     # استخراج الرموز
     echo -e "${YELLOW}[1/3] Extracting key symbols...${NC}"
     local xkb_content=$(extract_xkb_symbols "$layout_file")
@@ -275,7 +278,7 @@ install_layout() {
     fi
     local key_count=$(echo "$xkb_content" | grep -c "key" 2>/dev/null || echo "0")
     echo -e "${GREEN}  ✓ Extracted $key_count key definitions${NC}"
-    
+
     # إنشاء تخطيط البلد إذا لم يكن موجوداً
     echo -e "${YELLOW}[2/3] Ensuring country layout '$parent_layout' exists...${NC}"
     if [[ "$layout_exists" == "0" ]]; then
@@ -296,14 +299,14 @@ install_layout() {
     else
         echo -e "${GREEN}  ✓ Country layout '$parent_layout' already exists${NC}"
     fi
-    
+
     # إضافة المتغير
     echo -e "${YELLOW}[3/3] Adding variant to layout...${NC}"
     add_variant_to_layout "$parent_layout" "$variant_name" "$display_name" "$short_name" "$iso639_2" "$include_val" "$xkb_content"
     if [[ $? -ne 0 ]]; then
         return 1
     fi
-    
+
     if is_variant_installed "$parent_layout" "$variant_name"; then
         echo -e "${GREEN}✅ Installation successful!${NC}"
         echo -e "${YELLOW}  System ID: $gsettings_id${NC}"
@@ -319,10 +322,10 @@ install_layout() {
 # ============================================================
 install_layouts_menu() {
     debug "Starting install menu"
-    
+
     local SEP=$'\x1f'
     local files=() names=() parents=() variants=() short_names=() langs=() iso639=() flags=() countries=() includes=() gsettings_ids=() layout_exists=()
-    
+
     for file in "$LAYOUTS_DIR"/*.layout; do
         [[ -f "$file" ]] || continue
         local _name _parent _variant _sname _lang _iso639 _flag _country _include _gsettings_id _exists
@@ -334,13 +337,13 @@ install_layouts_menu() {
         flags+=("$_flag"); countries+=("$_country"); includes+=("$_include"); gsettings_ids+=("$_gsettings_id"); layout_exists+=("$_exists")
         debug "Loaded: $_name -> country=$_parent variant=$_variant exists=$_exists"
     done
-    
+
     if [[ ${#files[@]} -eq 0 ]]; then
         echo -e "${RED}No .layout files found in $LAYOUTS_DIR${NC}"
         read -n1
         return 0
     fi
-    
+
     local selected=()
     while true; do
         clear
@@ -364,7 +367,7 @@ install_layouts_menu() {
         echo -e "\n${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
         echo -e "${CYAN}Commands: numbers (toggle), 0 (all), c (clear), Enter (confirm), q (cancel)${NC}"
         read -p "$(echo -e "${CYAN}Your choice: ${NC}")" input
-        
+
         case "$input" in
             c|C|\.) selected=(); echo -e "${YELLOW}Cleared${NC}"; sleep 1; continue ;;
             0) selected=(); for i in "${!names[@]}"; do selected+=("$i"); done; echo -e "${GREEN}All selected${NC}"; sleep 1; continue ;;
@@ -400,10 +403,10 @@ install_layouts_menu() {
                 ;;
         esac
     done
-    
+
     echo -e "\n${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${GREEN}Installing ${#selected[@]} layout(s)...${NC}"
-    
+
     local successful_ids=()
     for idx in "${selected[@]}"; do
         if install_layout "${files[$idx]}" "${names[$idx]}" "${parents[$idx]}" "${variants[$idx]}" \
@@ -416,13 +419,13 @@ install_layouts_menu() {
         fi
         echo ""
     done
-    
+
     if [[ ${#successful_ids[@]} -eq 0 ]]; then
         echo -e "${RED}No layouts installed successfully${NC}"
         read -n1
         return 1
     fi
-    
+
     # تحديث GSettings
     local current_sources=$(get_current_input_sources)
     echo -e "\n${CYAN}Current input sources: $current_sources${NC}"
@@ -431,7 +434,7 @@ install_layouts_menu() {
     echo -e "  ${CYAN}2)${NC} Replace all with new"
     echo -e "  ${CYAN}3)${NC} Skip"
     read -p "$(echo -e "${CYAN}Choice (1-3): ${NC}")" src_mode
-    
+
     case $src_mode in
         1)
             local new_sources="$current_sources"
@@ -462,9 +465,9 @@ install_layouts_menu() {
             ;;
         3|*) echo -e "${YELLOW}  Skipped updating input sources.${NC}" ;;
     esac
-    
+
     minimal_refresh
-    
+
     echo -e "\n${GREEN}✅ Installation complete!${NC}"
     echo -e "${YELLOW}⚠️  Logout and login again to see changes.${NC}"
     read -n1 -p "Press any key to return..."
