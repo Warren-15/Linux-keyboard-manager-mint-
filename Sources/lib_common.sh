@@ -16,8 +16,71 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAYOUTS_DIR="$SCRIPT_DIR/Layouts"
-XKB_SYMBOLS_DIR="/usr/share/X11/xkb/symbols"
-XKB_RULES_DIR="/usr/share/X11/xkb/rules"
+
+
+# ============================================================
+# اكتشاف مسار XKB الصحيح (يدعم النظام القديم والجديد)
+# ============================================================
+resolve_xkb_paths() {
+    local old_xkb="/usr/share/X11/xkb"
+    local new_xkb="/usr/share/xkeyboard-config-2"
+
+    # الحالة 1: النظام الجديد والرابط الرمزي سليم
+    if [[ -L "$old_xkb" ]] && [[ "$(readlink -f "$old_xkb")" == "$new_xkb" ]]; then
+        XKB_SYMBOLS_DIR="$new_xkb/symbols"
+        XKB_RULES_DIR="$new_xkb/rules"
+        debug "XKB path OK: $old_xkb -> $new_xkb"
+        return 0
+    fi
+
+    # الحالة 2: المسار الجديد موجود لكن القديم دليل فعلي (بقايا ترقية)
+    if [[ -d "$new_xkb" ]] && [[ ! -L "$old_xkb" ]]; then
+        echo -e "${YELLOW}Detected XKB path migration issue. Fixing...${NC}"
+
+        if [[ -d "$old_xkb/symbols" ]]; then
+            for f in "$old_xkb/symbols"/*; do
+                [[ -f "$f" ]] || continue
+                local base
+                base=$(basename "$f")
+                if [[ ! -e "$new_xkb/symbols/$base" ]]; then
+                    sudo cp "$f" "$new_xkb/symbols/$base"
+                    echo -e "${GREEN}  Migrated symbols/$base${NC}"
+                fi
+            done
+        fi
+
+        if [[ -d "$old_xkb/rules" ]]; then
+            for f in "$old_xkb/rules"/*; do
+                [[ -f "$f" ]] || continue
+                local base
+                base=$(basename "$f")
+                if [[ ! -e "$new_xkb/rules/$base" ]]; then
+                    sudo cp "$f" "$new_xkb/rules/$base"
+                    echo -e "${GREEN}  Migrated rules/$base${NC}"
+                fi
+            done
+        fi
+
+        sudo rm -rf "$old_xkb"
+        sudo ln -s "$new_xkb" "$old_xkb"
+        echo -e "${GREEN}  Fixed: $old_xkb -> $new_xkb${NC}"
+        XKB_SYMBOLS_DIR="$new_xkb/symbols"
+        XKB_RULES_DIR="$new_xkb/rules"
+        return 0
+    fi
+
+    # الحالة 3: النظام القديم (المسار الجديد غير موجود)
+    if [[ ! -d "$new_xkb" ]]; then
+        XKB_SYMBOLS_DIR="$old_xkb/symbols"
+        XKB_RULES_DIR="$old_xkb/rules"
+        debug "Legacy XKB path: $old_xkb"
+        return 0
+    fi
+
+    # الحالة 4: احتياطي — المسار الجديد موجود
+    XKB_SYMBOLS_DIR="$new_xkb/symbols"
+    XKB_RULES_DIR="$new_xkb/rules"
+}
 
 check_root() {
     if [[ $EUID -ne 0 ]]; then
@@ -72,29 +135,29 @@ get_layout_info() {
     local country=$(get_layout_value "$layout_file" "COUNTRY_CODE")
     local include_val=$(get_layout_value "$layout_file" "INCLUDE")
     local flag=$(get_layout_value "$layout_file" "FLAG")
-    
+
     # The XML <layout> is dictated by the COUNTRY (tn, ca, etc.)
     local parent_layout=$(echo "$country" | tr '[:upper:]' '[:lower:]')
-    
+
     # The <variant> is dictated by the SHORT_NAME (arp, frs, etc.)
     local variant_name=$(echo "$short_name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
     [[ -z "$variant_name" ]] && variant_name="custom"
-    
+
     # GSettings registers the layout+variant format (e.g. tn+arp, ca+frs)
     local gsettings_id="${parent_layout}+${variant_name}"
-    
+
     # ISO639 mapping for XML standard
     local iso639_2="eng"
     [[ "$lang" == "ar" ]] && iso639_2="ara"
     [[ "$lang" == "fr" ]] && iso639_2="fra"
-    
+
     # Default include fallback if empty
     [[ -z "$include_val" ]] && include_val="us"
-    
+
     # Check if layout already exists
     local layout_exists=0
     grep -q "<name>$parent_layout</name>" "$XKB_RULES_DIR/evdev.xml" 2>/dev/null && layout_exists=1
-    
+
     local SEP=$'\x1f'
     # Format: 1:Name 2:Parent(Country) 3:Variant 4:Short 5:Lang 6:ISO 7:Flag 8:Country 9:Include 10:GSettings 11:Exists
     echo "${display_name}${SEP}${parent_layout}${SEP}${variant_name}${SEP}${short_name}${SEP}${lang}${SEP}${iso639_2}${SEP}${flag}${SEP}${country}${SEP}${include_val}${SEP}${gsettings_id}${SEP}${layout_exists}"
@@ -114,7 +177,7 @@ is_layout_installed() {
 
 extract_xkb_symbols() {
     local layout_file="$1"
-    grep -E '^\s*key\s+<' "$layout_file" | head -n 200 | sed 's/^[[:space:]]*//'
+    grep -E '^\s*key\s+<' "$layout_file" | sed 's/^[[:space:]]*//'
 }
 
 get_input_schema() {
@@ -188,13 +251,13 @@ set_layout_options() {
     local user="${SUDO_USER:-$USER}"
     local uid=$(id -u "$user")
     local bus_path="/run/user/$uid/bus"
-    
+
     while true; do
         clear
         echo -e "${BLUE}┌────────────────────────────────────────────────────┐${NC}"
         echo -e "${BLUE}│           Layout Options (Cinnamon)               │${NC}"
         echo -e "${BLUE}├────────────────────────────────────────────────────┤${NC}"
-        
+
         if [[ -S "$bus_path" ]]; then
             # قراءة القيم الحالية من المسارات الصحيحة
             local per_window=$(sudo -u "$user" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus_path" \
@@ -205,7 +268,7 @@ set_layout_options() {
                 gsettings get "$interface_schema" keyboard-layout-prefer-variant-names 2>/dev/null)
             local use_upper=$(sudo -u "$user" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus_path" \
                 gsettings get "$interface_schema" keyboard-layout-use-upper 2>/dev/null)
-            
+
             # عرض الخيارات الأربعة مع القيم الحالية
             echo -e "  ${CYAN}1)${NC} Remember layout per window:        ${GREEN}${per_window:-false}${NC}"
             echo -e "  ${CYAN}2)${NC} Show country flag:                 ${GREEN}${show_flags:-false}${NC}"
@@ -216,10 +279,10 @@ set_layout_options() {
         else
             echo -e "  ${RED}Cannot access DBus${NC}"
         fi
-        
+
         echo -e "${BLUE}└────────────────────────────────────────────────────┘${NC}"
         read -p "$(echo -e "${CYAN}Choice: ${NC}")" opt
-        
+
         case $opt in
             1)
                 # تبديل Remember per window
