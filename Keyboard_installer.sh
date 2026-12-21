@@ -9,6 +9,8 @@ source "$MAIN_DIR/Sources/uninstall.sh"
 source "$MAIN_DIR/Sources/refresh.sh"
 source "$MAIN_DIR/Sources/clean_reset.sh"
 
+resolve_xkb_paths
+
 check_root
 
 mkdir -p "$LAYOUTS_DIR"
@@ -47,22 +49,22 @@ print_empty() {
 
 while true; do
     clear
-    
+
     # السطر العلوي
     echo -e "${BLUE}╔$(printf '═%.0s' $(seq 1 $W))╗${NC}"
-    
+
     # العنوان في المنتصف
     print_middle "Keyboard Manager" "${CYAN}"
-    
+
     # سطر فارغ
     print_empty
-    
+
     # سطر التوزيعة
     print_middle "Distribution: $(get_distribution)" "${YELLOW}"
-    
+
     # الخط الفاصل
     echo -e "${BLUE}╠$(printf '═%.0s' $(seq 1 $W))╣${NC}"
-    
+
     # القائمة - باستخدام print_left مع النص الكامل (الألوان مضمنة)
     print_left "${CYAN}1)${NC} Install custom layouts"
     print_left "${CYAN}2)${NC} Remove custom layouts"
@@ -71,14 +73,14 @@ while true; do
     print_left "${CYAN}5)${NC} Layout options"
     print_left "${CYAN}6)${NC} Emergency reset XKB (factory restore)"
     print_left "${CYAN}7)${NC} Exit"
-    
+
     # السطر السفلي
     echo -e "${BLUE}╚$(printf '═%.0s' $(seq 1 $W))╝${NC}"
-    
+
     echo -e "${YELLOW}Desktop: $(detect_desktop) | Current: $(get_current_layout)${NC}"
-    
+
     read -p "$(echo -e "${CYAN}Choice (1-7): ${NC}")" choice
-    
+
     case $choice in
         1) install_layouts_menu ;;
         2) remove_layouts_menu ;;
