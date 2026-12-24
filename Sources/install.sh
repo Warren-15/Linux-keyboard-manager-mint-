@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_common.sh"
 # ============================================================
 # إنشاء تخطيط بلد جديد - يضاف بعد التخطيط العام (generic layout) الخاص باللغة
 # ============================================================
-ccreate_country_layout() {
+create_country_layout() {
     local layout_id="$1"          # tn
     local short_desc="$2"         # tun
     local full_name="$3"          # Tunisian
